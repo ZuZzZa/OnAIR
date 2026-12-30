@@ -1,112 +1,57 @@
 #include "api.h"
 
-void enterErrorPause() {
-  if (!isInErrorState) {
-    isInErrorState   = true;
-    lastErrorTime    = millis();
-    isApiTransientError = false;
-    addLog("Pausing 5 minutes before retry...");
-  }
+void beginApi() {
+  hostCount = parseHosts(config.apiUrl, hosts);
+  addLog("Computers to ask: " + String(hostCount));
 }
 
-void incrementApiErrorCount() {
-  apiErrorCount++;
-  addLog("API errors: " + String(apiErrorCount) + "/5");
-  if (apiErrorCount >= 5) {
-    addLog("✗ 5 failed API connection attempts!");
-    enterErrorPause();
-  } else {
-    isApiTransientError = true;
-  }
+/** "10.0.0.5:3491" out of the URL, for the log. */
+static String shortName(const Host& h) {
+  String s = h.url;
+  s.replace("http://", "");
+  const int slash = s.indexOf('/');
+  return slash > 0 ? s.substring(0, slash) : s;
 }
 
-void fetchAndUpdateLEDs() {
+/** Empty string when it went well, otherwise what went wrong. */
+static String ask(Host& h) {
+  WiFiClient client;  // a new one every time: a shared one could stay stuck on a dead connection
   HTTPClient http;
+  http.setReuse(false);
+  http.setTimeout(API_TIMEOUT_MS);
+  if (!http.begin(client, h.url)) return "bad address";
 
-  Serial.print("[");
-  Serial.print(millis());
-  Serial.print("] Sending request to: ");
-  Serial.println(config.apiUrl);
-
-  http.begin(wifiClient, config.apiUrl);
-  http.setTimeout(2000);
-
-  int httpResponseCode = http.GET();
-
-  if (httpResponseCode == 200) {
-    String payload = http.getString();
-    Serial.print("✓ API response: ");
-    Serial.println(payload);
-
-    parseTeamsResponse(payload);
-
-    retryCount          = 0;
-    isInErrorState      = false;
-    isApiTransientError = false;
-
-    if (!apiEverSucceeded) addLog("✓ First successful API connection!");
-
-    apiEverSucceeded = true;
-    apiErrorCount    = 0;
-    lastApiError     = "";
-
-  } else if (httpResponseCode == 404) {
-    addLog("✗ Error 404: invalid URL!");
-    lastApiError = "404 Not Found - check API URL";
-    if (apiEverSucceeded) {
-      enterErrorPause();
-    } else {
-      incrementApiErrorCount();
-    }
-
-  } else {
-    addLog("✗ HTTP error: " + String(httpResponseCode));
-    Serial.println("✗ HTTP error: " + String(httpResponseCode));
-    lastApiError = "HTTP " + String(httpResponseCode);
-    if (apiEverSucceeded) {
-      retryCount++;
-      addLog("Retries: " + String(retryCount) + "/" + String(API_MAX_RETRIES));
-      if (retryCount >= API_MAX_RETRIES) {
-        addLog("Max retries reached, pausing 5 minutes...");
-        retryCount = 0;
-        enterErrorPause();
-      } else {
-        isApiTransientError = true;
-      }
-    } else {
-      incrementApiErrorCount();
-    }
+  const int code = http.GET();
+  if (code != 200) {
+    http.end();
+    return code < 0 ? HTTPClient::errorToString(code) : "HTTP " + String(code);
   }
-
+  StaticJsonDocument<768> doc;
+  const DeserializationError error = deserializeJson(doc, http.getString());
   http.end();
+  if (error || !doc.containsKey("call")) return "not MuteDeck";
+
+  const bool call  = doc["call"].as<String>() == "active";
+  const bool muted = doc["mute"].as<String>() != "inactive";
+  if (h.answered && h.callActive != call) {
+    addLog(String(call ? "Call started: " : "Call ended: ") + shortName(h));
+  }
+  hostAnswered(h, call, muted, millis());
+  return "";
 }
 
-void parseTeamsResponse(String jsonResponse) {
-  StaticJsonDocument<512> doc;
+void serviceApi() {
+  const int i = dueHost(hosts, hostCount, millis());
+  if (i < 0) return;
+  Host&      h     = hosts[i];
+  const bool wasUp = h.up();
 
-  DeserializationError error = deserializeJson(doc, jsonResponse);
-  if (error) {
-    addLog("✗ JSON parse error: " + String(error.f_str()));
+  const String error = ask(h);
+  if (error == "") {
+    if (!wasUp) addLog("✓ MuteDeck answers: " + shortName(h));
     return;
   }
-
-  if (doc.containsKey("call")) {
-    String    val     = doc["call"].as<String>();
-    CallState newCall = (val == "active") ? CALL_ACTIVE : CALL_INACTIVE;
-    if (newCall != callState) {
-      callState = newCall;
-      addLog("Call: " + val);
-    }
-  }
-
-  if (doc.containsKey("mute")) {
-    String    val     = doc["mute"].as<String>();
-    MuteState newMute = (val != "inactive") ? MIC_MUTED : MIC_LIVE;
-    if (newMute != muteState) {
-      muteState = newMute;
-      addLog("Mute: " + val);
-    }
-  }
-
-  Serial.println("LED state updated in memory");
+  hostFailed(h, millis());
+  // Once per outage, or the log would hold nothing else.
+  if (h.fails == FAILS_UNTIL_LOST) addLog("✗ No answer: " + shortName(h) + ", " + error);
 }

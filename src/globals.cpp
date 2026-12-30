@@ -4,7 +4,6 @@
 
 Adafruit_NeoPixel strip(NUM_LEDS, LED_PIN, NEO_GRB + NEO_KHZ800);
 ESP8266WebServer  server(80);
-WiFiClient        wifiClient;
 
 // ============== SHARED STATE ==============
 
@@ -12,25 +11,14 @@ Config   config;
 Schedule schedule;
 
 int      currentMode   = MODE_UNKNOWN;
-CallState callState    = CALL_INACTIVE;
-MuteState muteState    = MIC_LIVE;
+Host     hosts[MAX_HOSTS];
+uint8_t  hostCount      = 0;
 LEDMode  lastLEDMode   = LED_OFF;
 LEDMode  currentLEDMode = LED_OFF;
 
-unsigned long lastApiRequest  = 0;
-unsigned long lastErrorTime   = 0;
-int           retryCount      = 0;
-bool          isInErrorState  = false;
+uint32_t wifiDrops      = 0;
+uint32_t wifiLastOutage = 0;
 
-String lastError          = "";
-int    wifiConnectAttempts = 0;
-
-bool          apiEverSucceeded = false;
-int           apiErrorCount    = 0;
-String        lastApiError     = "";
-unsigned long lastApiErrorTime = 0;
-
-bool isApiTransientError = false;
 bool isOTAInProgress     = false;
 
 LogEntry eventLog[LOG_ENTRIES];

@@ -24,6 +24,7 @@ void setup() {
   delay(100);
 
   addLog("=== FIRMWARE v" FIRMWARE_VERSION " INIT ===");
+  addLog("Restart: " + ESP.getResetReason());
 
   if (!LittleFS.begin()) {
     addLog("✗ LittleFS init failed");
@@ -56,13 +57,8 @@ void setup() {
   }
   strip.show();
 
-  if (strlen(config.ssid) > 0 && strlen(config.password) > 0) {
-    addLog("Saved WiFi config found");
-    setupSTAMode();
-  } else {
-    addLog("No config found, starting AP mode");
-    setupAPMode();
-  }
+  beginApi();
+  beginWiFi();
 
   addLog("=== INIT COMPLETE ===");
 }
@@ -77,41 +73,15 @@ void loop() {
     return;
   }
 
-  if (currentMode == MODE_STA_NORMAL) {
-    if (WiFi.status() != WL_CONNECTED) {
-      addLog("WiFi disconnected, reconnecting...");
-      connectToWiFi();
-    }
+  serviceWiFi();
+  if (currentMode != MODE_STA_NORMAL) return;
 
-    if (isInErrorState) {
-      if (millis() - lastErrorTime >= API_REQUEST_TIMEOUT_MS) {
-        addLog("Pause ended!");
-        isInErrorState      = false;
-        retryCount          = 0;
-        apiErrorCount       = 0;
-        isApiTransientError = false;
+  if (WiFi.status() == WL_CONNECTED && isScheduleActive()) serviceApi();
+  updateLEDDisplay();
 
-        if (isScheduleActive()) {
-          addLog("Within schedule, starting new attempt...");
-          lastApiRequest = millis();
-          fetchAndUpdateLEDs();
-        } else {
-          addLog("Outside schedule, attempt deferred");
-        }
-      }
-    } else {
-      if (isScheduleActive() && (millis() - lastApiRequest >= API_REQUEST_INTERVAL_MS)) {
-        lastApiRequest = millis();
-        fetchAndUpdateLEDs();
-      }
-    }
-
-    updateLEDDisplay();
-
-    static unsigned long lastHeapLog = 0;
-    if (millis() - lastHeapLog >= 60000) {
-      lastHeapLog = millis();
-      addLog("[HEAP] Free: " + String(ESP.getFreeHeap()) + " bytes");
-    }
+  static unsigned long lastHeapLog = 0;
+  if (millis() - lastHeapLog >= 3600000UL) {
+    lastHeapLog = millis();
+    addLog("[HEAP] Free: " + String(ESP.getFreeHeap()) + " bytes");
   }
 }

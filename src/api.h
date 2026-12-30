@@ -1,7 +1,8 @@
 #pragma once
 #include "globals.h"
 
-void enterErrorPause();
-void incrementApiErrorCount();
-void fetchAndUpdateLEDs();
-void parseTeamsResponse(String jsonResponse);
+/** Take the addresses from the config. */
+void beginApi();
+
+/** Ask one computer if its turn has come. Blocks for up to a second when it is away. */
+void serviceApi();

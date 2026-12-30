@@ -151,24 +151,17 @@ void updateLEDDisplay() {
     return;
   }
 
-  if (isInErrorState) {
-    showRainbow();
+  if (WiFi.status() != WL_CONNECTED) {
+    ledBlink(LED_YELLOW_BLINK, 255, 255, 0);
     return;
   }
 
-  if (isApiTransientError) {
-    ledBlink(LED_BLUE_BLINK, 0, 0, 255);
-    return;
-  }
-
-  if (callState == CALL_INACTIVE) {
-    clearAllLEDs();
-  } else {
-    if (muteState == MIC_LIVE) {
-      ledBlink(LED_RED_BLINK, 255, 0, 0);  // on call, mic live → fast red blink
-    } else {
-      ledSolid(LED_RED_SOLID, 255, 0, 0);  // on call, muted   → steady red
-    }
+  switch (whatToShow(hosts, hostCount)) {
+    case Show::Idle:         clearAllLEDs(); break;
+    case Show::CallMicLive:  ledBlink(LED_RED_BLINK, 255, 0, 0); break;
+    case Show::CallMicMuted: ledSolid(LED_RED_SOLID, 255, 0, 0); break;
+    case Show::Connecting:   ledBlink(LED_BLUE_BLINK, 0, 0, 255); break;
+    case Show::NoAnswer:     showRainbow(); break;
   }
 }
 
@@ -176,6 +169,7 @@ bool isScheduleActive() {
   if (!schedule.enabled) return true;
 
   time_t    now      = time(nullptr);
+  if (now < 24 * 3600) return true;  // the clock is not set yet: better lit than silent
   struct tm *timeinfo = localtime(&now);
 
   int dayOfWeek   = timeinfo->tm_wday;

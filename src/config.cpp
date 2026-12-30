@@ -2,7 +2,9 @@
 
 void applyJsonToConfig(JsonDocument& doc, const char* defaultApiUrl) {
   strlcpy(config.ssid,     doc["ssid"]     | "",            sizeof(config.ssid));
-  strlcpy(config.password, doc["password"] | "",            sizeof(config.password));
+  // The page does not get the password, so an empty one means "keep the old one".
+  const char* password = doc["password"] | "";
+  if (strlen(password) > 0) strlcpy(config.password, password, sizeof(config.password));
   strlcpy(config.apiUrl,   doc["apiUrl"]   | defaultApiUrl, sizeof(config.apiUrl));
 
   if (doc.containsKey("schedule")) {
@@ -31,7 +33,7 @@ void loadConfig() {
   if (LittleFS.exists("/config.json")) {
     File file = LittleFS.open("/config.json", "r");
     if (file) {
-      StaticJsonDocument<768> doc;
+      StaticJsonDocument<1024> doc;
       if (deserializeJson(doc, file) == DeserializationError::Ok) {
         applyJsonToConfig(doc, "http://localhost:3491/v1/status");
         addLog("✓ Config loaded: SSID=" + String(config.ssid));
@@ -45,7 +47,7 @@ void loadConfig() {
 }
 
 void saveConfig() {
-  StaticJsonDocument<768> doc;
+  StaticJsonDocument<1024> doc;
   doc["ssid"]     = config.ssid;
   doc["password"] = config.password;
   doc["apiUrl"]   = config.apiUrl;

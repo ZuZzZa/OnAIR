@@ -26,21 +26,24 @@ The device hosts its own web interface for configuration — no app or cloud acc
 |---|---|
 | On call, mic live | Fast red blink (250 ms) |
 | On call, muted | Steady red |
-| Transient API error | Blue blink |
-| Persistent error / pause | Rainbow cycle |
+| Looking for MuteDeck | Blue blink |
+| No computer answers | Rainbow cycle |
+| No Wi-Fi | Yellow blink |
+| Setup access point | Steady yellow |
 | Idle / outside schedule | LEDs off |
 
 ### Wi-Fi & Connectivity
 - Connects to your network in **STA mode** on boot
-- Falls back to **AP config mode** (`OnAIR-Config` / `12345678`) if connection fails
-- Automatically reconnects on drop
-- Up to 3 connection attempts before falling back to AP mode
+- Reconnects by itself for as long as it takes: a new attempt every 15 s, every 4th with a radio reset, a restart after 15 min offline
+- Opens the **setup access point** (`OnAIR-Config` / `12345678`) only when it has not connected within 2 min of power-on, and goes back to trying after 3 min if nobody joined it
+- Asks up to **3 computers** (addresses separated by commas); a call on any of them lights the strip
+- A computer that is asleep or away is asked again every 15 s, with no long pause
 
 ### Web Interface (served from device IP)
-- **`/`** — Wi-Fi credentials, API URL, LED brightness, weekly schedule
+- **`/`** — Wi-Fi credentials, MuteDeck addresses, weekly schedule
 - **`/log`** — Live event log, auto-refreshes every 3 s
 - **`/update`** — OTA firmware update via `.bin` file upload
-- **`/status`** — JSON endpoint with current call/mute state and device info
+- **`/status`** — JSON endpoint with current call/mute state, which computers answer, Wi-Fi drops, uptime and memory
 
 ### Weekly Schedule
 - Enable/disable per day of the week (Mon–Sun)
@@ -55,7 +58,7 @@ The device hosts its own web interface for configuration — no app or cloud acc
 ### Event Log
 - Circular buffer of the last 32 events
 - Logs state changes, errors, Wi-Fi events, heap stats, and boot sequence
-- Heap usage logged every 60 s for memory monitoring
+- An outage takes one line, not one per attempt; heap usage logged every hour
 
 ### Time Sync
 - NTP sync on boot via Ukrainian pool (`*.ua.pool.ntp.org`)
@@ -108,15 +111,16 @@ src/
 ├── led.cpp            # LED primitives, updateLEDDisplay(), isScheduleActive()
 │
 ├── wifi_manager.h     # WiFi module interface
-├── wifi_manager.cpp   # setupAPMode(), setupSTAMode(), connectToWiFi(), NTP
+├── wifi_manager.cpp   # beginWiFi(), serviceWiFi(): reconnecting, setup access point, NTP
 │
 ├── api.h              # API module interface
-├── api.cpp            # fetchAndUpdateLEDs(), parseTeamsResponse(), error helpers
+├── api.cpp            # beginApi(), serviceApi(): asks MuteDeck on each computer
+├── link_logic.h       # Whom to ask when and what to show; no Arduino code, tested on a computer
 │
 ├── web_handlers.h     # Web handlers interface
 ├── web_handlers.cpp   # HTTP route handlers: config, save, status, OTA, log
 │
-├── main.cpp           # setup() + loop() only (~117 lines)
+├── main.cpp           # setup() + loop() only (under 100 lines)
 └── version.h          # Auto-generated version constants (FIRMWARE_VERSION)
 ```
 
@@ -124,9 +128,14 @@ src/
 
 | Module | Key symbols |
 |---|---|
-| `globals` | `Config`, `Schedule`, `LogEntry`, `CallState`, `MuteState`, `LEDMode`, all shared globals, `addLog()` |
+| `globals` | `Config`, `Schedule`, `LogEntry`, `LEDMode`, all shared globals, `addLog()` |
 | `config` | `loadConfig()`, `saveConfig()`, `applyJsonToConfig()` — LittleFS JSON persistence |
 | `led` | `ledBlink()`, `ledSolid()`, `showRainbow()`, `updateLEDDisplay()`, `isScheduleActive()` |
-| `wifi_manager` | `setupAPMode()`, `setupSTAMode()`, `connectToWiFi()`, `initializeNTP()` |
-| `api` | `fetchAndUpdateLEDs()`, `parseTeamsResponse()`, `enterErrorPause()`, `incrementApiErrorCount()` |
+| `wifi_manager` | `beginWiFi()`, `serviceWiFi()` |
+| `api` | `beginApi()`, `serviceApi()` |
 | `web_handlers` | `handleConfigPage()`, `handleSaveConfig()`, `handleSTATUSJson()`, `handleOTAPage()`, `handleLogPage()`, `handleLogData()` |
+
+## Tests
+
+- `test/run_host_test.sh` checks `link_logic.h` on a computer.
+- A build with `PLATFORMIO_BUILD_FLAGS="-D WIFI_TEST"` adds `POST /wifitest?s=40`, which plays a lost network for 40 s (`&boot=1`: as if just switched on). Never release it.

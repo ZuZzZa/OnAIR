@@ -1,9 +1,8 @@
 #pragma once
 #include "globals.h"
 
-void startAPServer();
-void setupAPMode();
-void setupSTAMode();
-void connectToWiFi();
-void initializeNTP();
-void printCurrentTime();
+/** Connect with the saved settings, or open the setup access point if there are none. */
+void beginWiFi();
+
+/** Call from loop(): keeps the connection alive for ever, never blocks for long. */
+void serviceWiFi();

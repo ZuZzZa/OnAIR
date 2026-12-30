@@ -11,6 +11,29 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [2.1.0] — 2026-12-30
+
+### Fixed
+- Without Wi-Fi at power-on (after a power cut the router starts slower than the
+  light) it stayed in setup mode until somebody restarted it. Now it goes back to
+  trying by itself.
+- After a Wi-Fi drop `WiFi.reconnect()` was repeated for ever in the same way and
+  blocked the web page for 5 s each time. Now each attempt is a full connection,
+  every 4th with a radio reset, and nothing is blocked.
+- Five missed answers from MuteDeck meant a 5 minute pause, again and again. Now a
+  missing computer is asked every 15 s.
+- An interrupted firmware upload no longer freezes the light.
+- The settings page no longer contains the Wi-Fi password; an empty field keeps the
+  saved one.
+
+### Added
+- Up to 3 MuteDeck addresses, separated by commas.
+- Yellow blink: no Wi-Fi.
+- `/status`: version, signal, which computers answer, Wi-Fi drops, uptime, memory.
+- Host tests for the connection logic.
+
+---
+
 ## [2.0.1] — 2026-08-14
 
 ### Added

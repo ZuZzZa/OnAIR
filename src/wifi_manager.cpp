@@ -2,163 +2,152 @@
 #include "led.h"
 #include "web_handlers.h"
 
-void startAPServer() {
-  setAllLEDs(255, 255, 0);
+static const uint32_t TRY_MS           = 15000;            // one connection attempt
+static const uint8_t  RADIO_RESET_EACH = 4;                // every 4th attempt starts with the radio off
+static const uint32_t SETUP_AP_AFTER   = 2 * 60 * 1000UL;  // not connected since boot: open the setup AP
+static const uint32_t SETUP_AP_FOR     = 3 * 60 * 1000UL;  // nobody came: restart and try Wi-Fi again
+static const uint32_t OFFLINE_RESTART  = 15 * 60 * 1000UL;
+static const uint32_t SILENCE_CHECK    = 5 * 60 * 1000UL;
 
+static WiFiEventHandler onLost;
+static volatile int     lostReason = 0;
+
+static bool     wasConnected = false;
+static bool     everConnected = false;
+static uint32_t lostAt = 0, triedAt = 0, apSince = 0, checkedAt = 0;
+static uint8_t  tries = 0, silent = 0;
+
+#ifdef WIFI_TEST
+// Test build only (-D WIFI_TEST): POST /wifitest?s=40 plays "the network is gone" for 40 s,
+// &boot=1 as if the light had just been switched on.
+static uint32_t goneUntil = 0;
+static void handleWifiTest() {
+  server.send(200, "text/plain", "ok");
+  delay(200);
+  goneUntil = millis() + server.arg("s").toInt() * 1000UL;
+  if (server.hasArg("boot")) {
+    wasConnected = everConnected = false;
+    lostAt = millis();
+  }
+  WiFi.disconnect();
+}
+#endif
+
+static void startServer() {
+#ifdef WIFI_TEST
+  server.on("/wifitest", HTTP_POST, handleWifiTest);
+#endif
   server.on("/",        handleConfigPage);
   server.on("/save",    handleSaveConfig);
   server.on("/status",  handleSTATUSJson);
+  server.on("/update",  HTTP_GET,  handleOTAPage);
+  server.on("/update",  HTTP_POST, handleOTAUploadComplete, handleOTAFileUpload);
   server.on("/log",     handleLogPage);
   server.on("/logdata", handleLogData);
   server.begin();
-
-  addLog("✓ Web server started at http://192.168.4.1");
 }
 
-void setupAPMode() {
+static void openSetupAP() {
   currentMode = MODE_AP_CONFIG;
-
-  addLog("=== ACCESS POINT MODE ===");
-  Serial.print("SSID: " AP_SSID " | IP: 192.168.4.1");
-  Serial.println("\n");
-
-  WiFi.mode(WIFI_AP);
-  WiFi.softAP(AP_SSID, AP_PASS);
-
-  startAPServer();
-}
-
-void setupSTAMode() {
-  currentMode        = MODE_STA_NORMAL;
-  wifiConnectAttempts = 0;
-
-  apiEverSucceeded = false;
-  apiErrorCount    = 0;
-  lastApiError     = "";
-
-  addLog("=== STA MODE ===");
-
-  for (int attempt = 1; attempt <= 3; attempt++) {
-    addLog("Connection attempt #" + String(attempt) + " to WiFi: " + String(config.ssid));
-
-    WiFi.mode(WIFI_STA);
-    WiFi.begin(config.ssid, config.password);
-
-    int attempts = 0;
-    while (WiFi.status() != WL_CONNECTED && attempts < 20) {
-      delay(500);
-      Serial.print(".");
-      attempts++;
-      if (attempts % 2 == 0) setAllLEDs(255, 255, 0);
-      else                    setAllLEDs(0, 0, 0);
-    }
-
-    if (WiFi.status() == WL_CONNECTED) {
-      addLog("✓ WiFi connected!");
-      addLog("IP address: " + WiFi.localIP().toString());
-      addLog("API URL: " + String(config.apiUrl));
-
-      lastError = "";
-
-      initializeNTP();
-      printCurrentTime();
-
-      server.on("/",       handleConfigPage);
-      server.on("/save",   handleSaveConfig);
-      server.on("/status", handleSTATUSJson);
-      server.on("/update", HTTP_GET,  handleOTAPage);
-      server.on("/update", HTTP_POST, handleOTAUploadComplete, handleOTAFileUpload);
-      server.on("/log",     handleLogPage);
-      server.on("/logdata", handleLogData);
-      server.begin();
-      addLog("✓ Web server started at http://" + WiFi.localIP().toString());
-
-      setAllLEDs(255, 255, 0);
-      delay(1000);
-      setAllLEDs(0, 0, 0);
-      return;
-    } else {
-      addLog("✗ Attempt #" + String(attempt) + " failed - WiFi error");
-      lastError = "WiFi connection failed";
-      if (attempt < 3) delay(2000);
-    }
-  }
-
-  addLog("✗ All 3 connection attempts failed!");
-  addLog("Starting config mode...");
-
-  currentMode = MODE_AP_CONFIG;
-  wifiConnectAttempts = 3;
-
+  apSince     = millis();
   WiFi.disconnect();
   delay(200);
   WiFi.mode(WIFI_AP);
   WiFi.softAP(AP_SSID, AP_PASS);
-
-  startAPServer();
-  addLog("✓ SSID: " + String(AP_SSID) + " | Password: " + String(AP_PASS));
+  addLog("Setup access point: " AP_SSID);
+  setAllLEDs(255, 255, 0);
 }
 
-void connectToWiFi() {
-  if (WiFi.isConnected()) return;
+static void tryToConnect() {
+  triedAt = millis();
+  tries++;
+  if (tries % RADIO_RESET_EACH == 0) {
+    addLog("Wi-Fi: radio reset, attempt " + String(tries));
+    WiFi.mode(WIFI_OFF);
+    delay(100);
+    WiFi.mode(WIFI_STA);
+  } else {
+    WiFi.disconnect();
+  }
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);  // mains powered, and it misses fewer packets
+#ifdef WIFI_TEST
+  if (static_cast<int32_t>(goneUntil - millis()) > 0) {
+    WiFi.begin("no-such-network", static_cast<const char*>(config.password));
+    return;
+  }
+#endif
+  WiFi.begin(config.ssid, config.password);
+}
 
-  WiFi.reconnect();
-  int attempts = 0;
-  while (WiFi.status() != WL_CONNECTED && attempts < 10) {
-    delay(500);
-    Serial.print(".");
-    attempts++;
+void beginWiFi() {
+  onLost = WiFi.onStationModeDisconnected([](const WiFiEventStationModeDisconnected& e) {
+    lostReason = static_cast<int>(e.reason);
+  });
+  startServer();
+  if (strlen(config.ssid) == 0) {
+    addLog("No Wi-Fi settings yet");
+    openSetupAP();
+    return;
+  }
+  currentMode = MODE_STA_NORMAL;
+  lostAt      = millis();
+  tryToConnect();
+}
+
+/** Connected on paper only: no computer answers and names do not resolve either. */
+static void checkSilence() {
+  for (uint8_t i = 0; i < hostCount; i++) {
+    if (hosts[i].up()) {
+      silent    = 0;
+      checkedAt = millis();
+      return;
+    }
+  }
+  if (millis() - checkedAt < SILENCE_CHECK) return;
+  checkedAt = millis();
+  IPAddress ip;
+  silent = WiFi.hostByName(NTP_SERVER1, ip, 2000) == 1 ? 0 : silent + 1;
+  if (silent >= 2) {
+    addLog("✗ Wi-Fi is silent, reconnecting");
+    silent = 0;
+    WiFi.disconnect();
+  }
+}
+
+void serviceWiFi() {
+  if (currentMode == MODE_AP_CONFIG) {
+    if (WiFi.softAPgetStationNum() > 0) apSince = millis();  // somebody is setting it up
+    if (strlen(config.ssid) > 0 && millis() - apSince >= SETUP_AP_FOR) ESP.restart();
+    return;
   }
 
   if (WiFi.status() == WL_CONNECTED) {
-    addLog("Reconnected successfully!");
-  } else {
-    addLog("Reconnection failed");
-  }
-}
-
-void initializeNTP() {
-  addLog("=== TIME SYNC ===");
-
-  setenv("TZ", NTP_TIMEZONE, 1);
-  tzset();
-
-  for (int attempt = 1; attempt <= NTP_SYNC_ATTEMPTS; attempt++) {
-    Serial.printf("NTP attempt %d/%d...\n", attempt, NTP_SYNC_ATTEMPTS);
-    configTime(NTP_UTC_OFFSET, NTP_DST_OFFSET, NTP_SERVER1, NTP_SERVER2, NTP_SERVER3);
-
-    unsigned long start = millis();
-    time_t now = time(nullptr);
-    while (now < 24 * 3600 && millis() - start < NTP_ATTEMPT_MS) {
-      delay(100);
-      now = time(nullptr);
+    if (!wasConnected) {
+      wasConnected = everConnected = true;
+      tries     = 0;
+      checkedAt = millis();
+      wifiLastOutage = (millis() - lostAt) / 1000;
+      addLog("✓ Wi-Fi: " + WiFi.localIP().toString() + " after " + String(wifiLastOutage) + " s");
+      configTime(NTP_TIMEZONE, NTP_SERVER1, NTP_SERVER2, NTP_SERVER3);  // goes on by itself
+      for (uint8_t i = 0; i < hostCount; i++) hosts[i].nextPoll = millis();
     }
-
-    if (now > 24 * 3600) {
-      addLog("✓ Time synced (attempt " + String(attempt) + "/" + String(NTP_SYNC_ATTEMPTS) + ")");
-      return;
-    }
-
-    addLog("✗ NTP attempt " + String(attempt) + "/" + String(NTP_SYNC_ATTEMPTS) + " failed");
-    if (attempt < NTP_SYNC_ATTEMPTS) delay(1000);
+    checkSilence();
+    return;
   }
 
-  addLog("✗ Time sync failed after " + String(NTP_SYNC_ATTEMPTS) + " attempts");
-}
-
-void printCurrentTime() {
-  time_t    now      = time(nullptr);
-  struct tm *timeinfo = localtime(&now);
-
-  char timeString[64];
-  strftime(timeString, sizeof(timeString), "%Y-%m-%d %H:%M:%S %Z", timeinfo);
-
-  Serial.println("\n=== CURRENT TIME ===");
-  Serial.print("Local time (Kyiv): ");
-  Serial.println(timeString);
-
-  const char *days[] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
-  Serial.print("Day of week: ");
-  Serial.println(days[timeinfo->tm_wday == 0 ? 6 : timeinfo->tm_wday - 1]);
-  Serial.println("========================\n");
+  if (wasConnected) {
+    wasConnected = false;
+    wifiDrops++;
+    lostAt = millis();
+    addLog("✗ Wi-Fi lost, reason " + String(lostReason));
+    tryToConnect();
+    return;
+  }
+  if (!everConnected && millis() - lostAt >= SETUP_AP_AFTER) {
+    addLog("✗ Wi-Fi not found, reason " + String(lostReason));
+    openSetupAP();
+    return;
+  }
+  if (millis() - lostAt >= OFFLINE_RESTART) ESP.restart();
+  if (millis() - triedAt >= TRY_MS) tryToConnect();
 }

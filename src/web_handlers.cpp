@@ -33,27 +33,11 @@ void handleConfigPage() {
   html += F("<h1>OnAIR Device Configuration</h1>");
   html += "<p style=\"text-align:center;color:#999;font-size:13px;margin-top:-10px;\">Firmware v" FIRMWARE_VERSION "</p>";
 
-  if (wifiConnectAttempts > 0) {
-    html += F("<div class=\"error-box\">");
-    html += "<div class=\"error-title\">Failed WiFi Attempts: " + String(wifiConnectAttempts) + "/3</div>";
-    if (lastError != "") {
-      html += "<div class=\"error-text\">WiFi Error: " + lastError + "</div>";
-    } else {
-      html += F("<div class=\"error-text\">WiFi connection failed. Check SSID and password.</div>");
-    }
-    html += F("</div>");
+  html += F("<div class=\"status\"><div class=\"status-label\">MuteDeck</div>");
+  for (uint8_t i = 0; i < hostCount; i++) {
+    html += "<div>" + String(hosts[i].url) + (hosts[i].up() ? F(" &#9989;") : F(" &#10060; no answer")) + "</div>";
   }
-
-  if (apiErrorCount > 0) {
-    html += F("<div class=\"error-box\">");
-    html += "<div class=\"error-title\">Failed API Attempts: " + String(apiErrorCount) + "/5</div>";
-    if (lastApiError != "") {
-      html += "<div class=\"error-text\">API Error: " + lastApiError + "</div>";
-    } else {
-      html += F("<div class=\"error-text\">API connection failed. Check the URL.</div>");
-    }
-    html += F("</div>");
-  }
+  html += "<div>Wi-Fi drops: " + String(wifiDrops) + ", uptime: " + String(millis() / 60000) + " min</div></div>";
 
   html += F("<form onsubmit=\"saveConfig(event)\">");
   html += F("<h2>WiFi Settings</h2>");
@@ -63,11 +47,11 @@ void handleConfigPage() {
   html += F("</div>");
   html += F("<div class=\"form-group\">");
   html += F("<label for=\"password\">WiFi Password:</label>");
-  html += "<input type=\"password\" id=\"password\" name=\"password\" required placeholder=\"Password\" value=\"" + String(config.password) + "\">";
+  html += "<input type=\"password\" id=\"password\" name=\"password\" placeholder=\"Empty: keep the saved one\">";
   html += F("</div>");
   html += F("<div class=\"form-group\">");
-  html += F("<label for=\"apiUrl\">API URL:</label>");
-  html += "<input type=\"text\" id=\"apiUrl\" name=\"apiUrl\" placeholder=\"http://localhost:3491/v1/status\" value=\"" + String(config.apiUrl) + "\">";
+  html += F("<label for=\"apiUrl\">MuteDeck address (several: separate with commas, up to 3):</label>");
+  html += "<input type=\"text\" id=\"apiUrl\" name=\"apiUrl\" maxlength=\"255\" placeholder=\"http://localhost:3491/v1/status\" value=\"" + String(config.apiUrl) + "\">";
   html += F("</div>");
 
   html += F("<h2>LED Schedule</h2>");
@@ -158,39 +142,38 @@ void handleConfigPage() {
 
 void handleSaveConfig() {
   if (server.hasArg("plain")) {
-    StaticJsonDocument<768> doc;
+    StaticJsonDocument<1024> doc;
     if (deserializeJson(doc, server.arg("plain")) == DeserializationError::Ok) {
       applyJsonToConfig(doc);
       saveConfig();
 
-      wifiConnectAttempts = 0;
-      lastError           = "";
-      apiErrorCount       = 0;
-      lastApiError        = "";
-      apiEverSucceeded    = false;
-      isApiTransientError = false;
-
       server.send(200, "text/plain", "OK");
       delay(1000);
       ESP.restart();
+      return;
     }
-  } else {
-    server.send(400, "text/plain", "Bad Request");
   }
+  server.send(400, "text/plain", "Bad Request");
 }
 
 void handleSTATUSJson() {
-  StaticJsonDocument<256> doc;
-  doc["mode"]   = (currentMode == MODE_AP_CONFIG) ? "AP" : "STA";
-  doc["ssid"]   = config.ssid;
-  doc["apiUrl"] = config.apiUrl;
-
-  if (currentMode == MODE_STA_NORMAL) {
-    doc["wifiStatus"] = (WiFi.status() == WL_CONNECTED) ? "connected" : "disconnected";
-    doc["ip"]         = WiFi.localIP().toString();
-    doc["callState"]  = (callState == CALL_ACTIVE) ? "active"   : "inactive";
-    doc["muteState"]  = (muteState == MIC_MUTED)   ? "active"   : "inactive";
-  }
+  StaticJsonDocument<1024> doc;
+  const Show show = whatToShow(hosts, hostCount);
+  doc["version"]    = FIRMWARE_VERSION;
+  doc["mode"]       = (currentMode == MODE_AP_CONFIG) ? "AP" : "STA";
+  doc["ssid"]       = config.ssid;
+  doc["apiUrl"]     = config.apiUrl;
+  doc["wifiStatus"] = (WiFi.status() == WL_CONNECTED) ? "connected" : "disconnected";
+  doc["ip"]         = WiFi.localIP().toString();
+  doc["rssi"]       = WiFi.RSSI();
+  doc["callState"]  = (show == Show::CallMicLive || show == Show::CallMicMuted) ? "active" : "inactive";
+  doc["muteState"]  = (show == Show::CallMicMuted) ? "active" : "inactive";
+  JsonArray answers = doc.createNestedArray("hostsUp");
+  for (uint8_t i = 0; i < hostCount; i++) answers.add(hosts[i].up());
+  doc["wifiDrops"]      = wifiDrops;
+  doc["wifiLastOutage"] = wifiLastOutage;
+  doc["uptime"]         = millis() / 1000;
+  doc["heap"]           = ESP.getFreeHeap();
 
   String json;
   serializeJson(doc, json);
@@ -300,6 +283,10 @@ void handleOTAFileUpload() {
     } else {
       addLog("✗ Update.end() failed: " + String(Update.getErrorString()));
     }
+  } else if (upload.status == UPLOAD_FILE_ABORTED) {
+    Update.end();
+    isOTAInProgress = false;  // or the light would stay frozen until a restart
+    addLog("✗ Upload interrupted");
   }
 }
 
